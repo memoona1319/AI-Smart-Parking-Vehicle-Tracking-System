@@ -1,0 +1,6 @@
+{
+  "name": "AI Smart Parking & Vehicle Tracking System",
+  "description": "Smart Parking, Easy Tracking, Better Future. Full-stack smart parking reservation, live vehicle tracking, analytics, and Gemini AI parking assistant.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

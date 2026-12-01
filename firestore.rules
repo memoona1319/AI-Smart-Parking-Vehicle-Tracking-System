@@ -1,0 +1,757 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------------
+    // Global Security Primitives
+    // ------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified()
+        && 'email' in request.auth.token
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'memoonashakeel154@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // ------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // ------------------------------------------------------------------------
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'phone', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'role', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && validStr(data.fullName, 2, 120)
+        && validStr(data.email, 3, 160)
+        && validStr(data.phone, 3, 30)
+        && data.role in ['user', 'admin']
+        && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'userId', 'fullName', 'email', 'phoneNumber', 'profileImage', 'gender',
+          'dateOfBirth', 'address', 'city', 'country', 'postalCode',
+          'accountType', 'accountStatus', 'registrationDate', 'lastLogin', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'fullName', 'email', 'phoneNumber', 'profileImage', 'gender',
+          'dateOfBirth', 'address', 'city', 'country', 'postalCode',
+          'accountType', 'accountStatus', 'registrationDate', 'lastLogin', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.userId)
+        && validStr(data.fullName, 2, 120)
+        && validStr(data.email, 3, 160)
+        && validStr(data.phoneNumber, 3, 30)
+        && validStr(data.profileImage, 0, 500)
+        && data.gender in ['Prefer not to say', 'Male', 'Female', 'Other']
+        && validStr(data.dateOfBirth, 0, 20)
+        && validStr(data.address, 0, 200)
+        && validStr(data.city, 0, 80)
+        && validStr(data.country, 0, 80)
+        && validStr(data.postalCode, 0, 24)
+        && data.accountType in ['user', 'admin']
+        && data.accountStatus in ['active', 'suspended', 'deactivated']
+        && validStr(data.registrationDate, 8, 32)
+        && data.lastLogin is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVehicle(data) {
+      return data.keys().hasAll(['userId', 'ownerName', 'registrationNumber', 'vehicleType', 'vehicleModel', 'vehicleColor', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'ownerName', 'registrationNumber', 'vehicleType', 'vehicleModel', 'vehicleColor', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && validStr(data.ownerName, 2, 120)
+        && validStr(data.registrationNumber, 2, 24)
+        && data.registrationNumber.matches('^[A-Z0-9\\-]+$')
+        && data.vehicleType in ['Car', 'Bike', 'Electric Vehicle', 'Other']
+        && validStr(data.vehicleModel, 1, 80)
+        && validStr(data.vehicleColor, 1, 40)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParkingLocation(data) {
+      return data.keys().hasAll(['code', 'name', 'address', 'city', 'latitude', 'longitude', 'hourlyRate', 'totalCapacity', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'name', 'address', 'city', 'latitude', 'longitude', 'hourlyRate', 'totalCapacity', 'openingTime', 'closingTime', 'supportedVehicleTypes', 'status', 'createdAt', 'updatedAt'])
+        && validStr(data.code, 2, 24)
+        && data.code.matches('^[A-Z0-9\\-]+$')
+        && validStr(data.name, 2, 120)
+        && validStr(data.address, 3, 200)
+        && validStr(data.city, 2, 80)
+        && data.latitude is number && data.latitude >= -90 && data.latitude <= 90
+        && data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+        && data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 500
+        && data.totalCapacity is int && data.totalCapacity >= 1 && data.totalCapacity <= 10000
+        && (!('openingTime' in data) || validStr(data.openingTime, 4, 10))
+        && (!('closingTime' in data) || validStr(data.closingTime, 4, 10))
+        && (!('supportedVehicleTypes' in data) || (
+          data.supportedVehicleTypes is list
+          && data.supportedVehicleTypes.size() >= 1
+          && data.supportedVehicleTypes.size() <= 4
+          && data.supportedVehicleTypes[0] is string
+          && data.supportedVehicleTypes.hasOnly(['Car', 'Bike', 'Electric Vehicle', 'Other'])
+        ))
+        && data.status in ['open', 'maintenance', 'closed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParkingSlot(data) {
+      return data.keys().hasAll(['locationId', 'locationName', 'slotNumber', 'vehicleType', 'pricePerHour', 'floorLevel', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['locationId', 'locationName', 'slotNumber', 'vehicleType', 'pricePerHour', 'floorLevel', 'section', 'description', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.locationId)
+        && validStr(data.locationName, 2, 120)
+        && validStr(data.slotNumber, 1, 24)
+        && data.slotNumber.matches('^[A-Z0-9\\-]+$')
+        && data.vehicleType in ['Car', 'Bike', 'Electric Vehicle', 'Other']
+        && data.pricePerHour is number && data.pricePerHour >= 0 && data.pricePerHour <= 500
+        && validStr(data.floorLevel, 1, 30)
+        && (!('section' in data) || validStr(data.section, 0, 40))
+        && (!('description' in data) || validStr(data.description, 0, 240))
+        && data.status in ['Available', 'Occupied', 'Reserved', 'Maintenance']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'bookingCode', 'userId', 'ownerName', 'vehicleId', 'vehiclePlate', 'vehicleType',
+          'locationId', 'locationName', 'slotId', 'slotNumber', 'bookingDate', 'arrivalTime',
+          'durationHours', 'totalAmount', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'bookingCode', 'userId', 'ownerName', 'vehicleId', 'vehiclePlate', 'vehicleType',
+          'locationId', 'locationName', 'slotId', 'slotNumber', 'bookingDate', 'arrivalTime',
+          'endTime', 'durationHours', 'hourlyRate', 'totalAmount', 'status', 'paymentStatus', 'createdAt', 'updatedAt'
+        ])
+        && validStr(data.bookingCode, 4, 32)
+        && data.bookingCode.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.userId)
+        && validStr(data.ownerName, 2, 120)
+        && isValidId(data.vehicleId)
+        && validStr(data.vehiclePlate, 2, 24)
+        && data.vehicleType in ['Car', 'Bike', 'Electric Vehicle', 'Other']
+        && isValidId(data.locationId)
+        && validStr(data.locationName, 2, 120)
+        && isValidId(data.slotId)
+        && validStr(data.slotNumber, 1, 24)
+        && validStr(data.bookingDate, 8, 16)
+        && validStr(data.arrivalTime, 4, 10)
+        && (!('endTime' in data) || validStr(data.endTime, 4, 10))
+        && data.durationHours is number && data.durationHours >= 0.5 && data.durationHours <= 168
+        && (!('hourlyRate' in data) || (data.hourlyRate is number && data.hourlyRate >= 0 && data.hourlyRate <= 500))
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 50000
+        && data.status in ['Pending', 'Confirmed', 'Active', 'Completed', 'Cancelled']
+        && (!('paymentStatus' in data) || data.paymentStatus in ['Pending', 'Paid', 'Failed', 'Refunded'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidParkingHistory(data) {
+      return data.keys().hasAll([
+          'historyId', 'userId', 'ownerName', 'bookingId', 'bookingCode',
+          'vehicleId', 'vehiclePlate', 'vehicleType', 'locationId', 'locationName',
+          'slotId', 'slotNumber', 'parkingDate', 'entryTime', 'exitTime',
+          'durationHours', 'totalAmount', 'paymentStatus', 'parkingStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'historyId', 'userId', 'ownerName', 'bookingId', 'bookingCode',
+          'vehicleId', 'vehiclePlate', 'vehicleType', 'locationId', 'locationName',
+          'slotId', 'slotNumber', 'parkingDate', 'entryTime', 'exitTime',
+          'durationHours', 'totalAmount', 'paymentStatus', 'parkingStatus', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.historyId)
+        && isValidId(data.userId)
+        && validStr(data.ownerName, 2, 120)
+        && isValidId(data.bookingId)
+        && validStr(data.bookingCode, 4, 32)
+        && isValidId(data.vehicleId)
+        && validStr(data.vehiclePlate, 2, 24)
+        && data.vehicleType in ['Car', 'Bike', 'Electric Vehicle', 'Other']
+        && isValidId(data.locationId)
+        && validStr(data.locationName, 2, 120)
+        && isValidId(data.slotId)
+        && validStr(data.slotNumber, 1, 24)
+        && validStr(data.parkingDate, 8, 16)
+        && validStr(data.entryTime, 4, 20)
+        && validStr(data.exitTime, 4, 20)
+        && data.durationHours is number && data.durationHours >= 0.5 && data.durationHours <= 168
+        && data.totalAmount is number && data.totalAmount >= 0 && data.totalAmount <= 50000
+        && data.paymentStatus in ['Pending', 'Paid', 'Failed', 'Refunded']
+        && data.parkingStatus in ['Completed', 'Cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['paymentReference', 'bookingId', 'bookingCode', 'userId', 'ownerName', 'amount', 'paymentMethod', 'status', 'isSimulated', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['paymentReference', 'bookingId', 'bookingCode', 'userId', 'ownerName', 'amount', 'paymentMethod', 'status', 'isSimulated', 'createdAt', 'updatedAt'])
+        && validStr(data.paymentReference, 4, 40)
+        && data.paymentReference.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.bookingId)
+        && validStr(data.bookingCode, 4, 32)
+        && isValidId(data.userId)
+        && validStr(data.ownerName, 2, 120)
+        && data.amount is number && data.amount >= 0 && data.amount <= 50000
+        && validStr(data.paymentMethod, 2, 60)
+        && data.status in ['Pending', 'Paid', 'Failed', 'Refunded']
+        && data.isSimulated is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['userId', 'title', 'message', 'category', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'title', 'message', 'category', 'isRead', 'createdAt'])
+        && validStr(data.userId, 1, 128)
+        && validStr(data.title, 2, 140)
+        && validStr(data.message, 2, 500)
+        && data.category in ['booking', 'cancellation', 'reminder', 'payment', 'availability', 'system']
+        && data.isRead is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAlert(data) {
+      return data.keys().hasAll([
+          'alertId', 'userId', 'title', 'message', 'alertType', 'priority',
+          'relatedBookingId', 'relatedVehicleId', 'relatedLocationId',
+          'isRead', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'alertId', 'userId', 'title', 'message', 'alertType', 'priority',
+          'relatedBookingId', 'relatedVehicleId', 'relatedLocationId',
+          'isRead', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.alertId)
+        && validStr(data.userId, 1, 128)
+        && validStr(data.title, 2, 140)
+        && validStr(data.message, 2, 500)
+        && data.alertType in ['Booking Confirmation', 'Booking Cancellation', 'Payment Success', 'Slot Reminder', 'System Announcement', 'Security Alert']
+        && data.priority in ['Low', 'Medium', 'High', 'Urgent']
+        && validStr(data.relatedBookingId, 0, 128)
+        && validStr(data.relatedVehicleId, 0, 128)
+        && validStr(data.relatedLocationId, 0, 128)
+        && data.isRead is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTrackingRecord(data) {
+      return data.keys().hasAll([
+          'userId', 'vehicleId', 'registrationNumber', 'vehicleType', 'locationName',
+          'latitude', 'longitude', 'speedKmh', 'entryTime', 'exitTime',
+          'parkingStatus', 'isSimulated', 'sourceLabel', 'recordedAt'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'vehicleId', 'registrationNumber', 'vehicleType', 'locationName',
+          'latitude', 'longitude', 'speedKmh', 'entryTime', 'exitTime',
+          'parkingStatus', 'isSimulated', 'sourceLabel', 'recordedAt'
+        ])
+        && isValidId(data.userId)
+        && isValidId(data.vehicleId)
+        && validStr(data.registrationNumber, 2, 24)
+        && data.vehicleType in ['Car', 'Bike', 'Electric Vehicle', 'Other']
+        && validStr(data.locationName, 2, 140)
+        && data.latitude is number && data.latitude >= -90 && data.latitude <= 90
+        && data.longitude is number && data.longitude >= -180 && data.longitude <= 180
+        && data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 400
+        && validStr(data.entryTime, 0, 40)
+        && validStr(data.exitTime, 0, 40)
+        && data.parkingStatus in ['Parked', 'In Transit', 'Arriving', 'Exited']
+        && data.isSimulated is bool
+        && validStr(data.sourceLabel, 2, 80)
+        && data.recordedAt is timestamp;
+    }
+
+    function isValidAdminLog(data) {
+      return data.keys().hasAll(['adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt'])
+        && data.keys().hasOnly(['adminUid', 'adminEmail', 'action', 'targetType', 'targetId', 'details', 'createdAt'])
+        && isValidId(data.adminUid)
+        && validStr(data.adminEmail, 3, 160)
+        && validStr(data.action, 2, 80)
+        && validStr(data.targetType, 2, 60)
+        && isValidId(data.targetId)
+        && validStr(data.details, 2, 400)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSlotLock(data) {
+      return data.keys().hasAll(['slotId', 'bookingId', 'userId', 'bookingDate', 'startMinutes', 'endMinutes', 'status', 'createdAt'])
+        && data.keys().hasOnly(['slotId', 'bookingId', 'userId', 'bookingDate', 'startMinutes', 'endMinutes', 'status', 'createdAt'])
+        && isValidId(data.slotId)
+        && isValidId(data.bookingId)
+        && isValidId(data.userId)
+        && validStr(data.bookingDate, 8, 16)
+        && data.startMinutes is int && data.startMinutes >= 0 && data.startMinutes < 1440
+        && data.endMinutes is int && data.endMinutes > data.startMinutes && data.endMinutes <= 2880
+        && data.status in ['Active', 'Released']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSlotTimeBucket(data) {
+      return data.keys().hasAll(['slotId', 'bookingId', 'userId', 'bookingDate', 'bucketIndex', 'status', 'createdAt'])
+        && data.keys().hasOnly(['slotId', 'bookingId', 'userId', 'bookingDate', 'bucketIndex', 'status', 'createdAt'])
+        && isValidId(data.slotId)
+        && isValidId(data.bookingId)
+        && isValidId(data.userId)
+        && validStr(data.bookingDate, 8, 16)
+        && data.bucketIndex is int && data.bucketIndex >= 0 && data.bucketIndex < 192
+        && data.status in ['Active', 'Released']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['name', 'email', 'message', 'createdAt'])
+        && data.keys().hasOnly(['name', 'email', 'message', 'createdAt'])
+        && validStr(data.name, 2, 120)
+        && validStr(data.email, 3, 160)
+        && validStr(data.message, 5, 1000)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSystemSettings(data) {
+      return data.keys().hasAll(['siteName', 'tagline', 'defaultHourlyRate', 'trackingMode', 'paymentMode', 'updatedAt'])
+        && data.keys().hasOnly(['siteName', 'tagline', 'defaultHourlyRate', 'trackingMode', 'paymentMode', 'updatedAt'])
+        && validStr(data.siteName, 2, 120)
+        && validStr(data.tagline, 2, 160)
+        && data.defaultHourlyRate is number && data.defaultHourlyRate >= 0 && data.defaultHourlyRate <= 500
+        && data.trackingMode in ['simulated', 'hardware']
+        && data.paymentMode == 'simulated'
+        && data.updatedAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------------
+    // Collection Rules
+    // ------------------------------------------------------------------------
+
+    // 1. users (Core identity & RBAC, PII isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if (isVerified() && existing().uid == request.auth.uid) || isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().role == 'user' && incoming().status == 'active') ||
+          isBootstrapAdmin()
+        );
+      allow update: if isValidId(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'updatedAt'])) ||
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'phone', 'role', 'status', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 2. userProfiles (Extended personal profile details strictly isolated to owner or admin)
+    match /userProfiles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if (isVerified() && existing().userId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastLogin == request.time
+        && (
+          (incoming().accountType == 'user' && incoming().accountStatus == 'active') ||
+          isBootstrapAdmin()
+        );
+      allow update: if isValidId(userId)
+        && isValidUserProfile(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().registrationDate == existing().registrationDate
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId)
+            && incoming().accountType == existing().accountType
+            && (
+              incoming().accountStatus == existing().accountStatus ||
+              (existing().accountStatus == 'active' && incoming().accountStatus == 'deactivated')
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phoneNumber', 'profileImage', 'gender', 'dateOfBirth',
+              'address', 'city', 'country', 'postalCode', 'accountStatus', 'lastLogin', 'updatedAt'
+            ])) ||
+          (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phoneNumber', 'profileImage', 'gender', 'dateOfBirth',
+              'address', 'city', 'country', 'postalCode', 'accountType', 'accountStatus', 'lastLogin', 'updatedAt'
+            ]))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 3. vehicles (Owner-scoped CRUD + Admin visibility)
+    match /vehicles/{vehicleId} {
+      allow get: if isValidId(vehicleId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+      allow list: if (isVerified() && existing().userId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(vehicleId)
+        && isVerified()
+        && isValidVehicle(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(vehicleId)
+        && isVerified()
+        && isValidVehicle(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['vehicleModel', 'vehicleColor', 'vehicleType', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(vehicleId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+    }
+
+    // 4. parkingLocations (Non-PII facility directory)
+    match /parkingLocations/{locationId} {
+      allow get: if isValidId(locationId);
+      allow list: if true;
+      allow create: if isValidId(locationId)
+        && isAdmin()
+        && isValidParkingLocation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(locationId)
+        && isAdmin()
+        && isValidParkingLocation(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(locationId) && isAdmin();
+    }
+
+    // 5. parkingSlots (Non-PII slots; admin manages catalog, users may transition status atomically during booking/cancel)
+    match /parkingSlots/{slotId} {
+      allow get: if isValidId(slotId);
+      allow list: if true;
+      allow create: if isValidId(slotId)
+        && isAdmin()
+        && isValidParkingSlot(incoming())
+        && existsAfter(/databases/$(database)/documents/parkingLocations/$(incoming().locationId))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(slotId)
+        && isValidParkingSlot(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isVerified()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && (
+              (existing().status == 'Available' && incoming().status == 'Reserved') ||
+              (existing().status == 'Reserved' && incoming().status == 'Available')
+            )) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(slotId) && isAdmin();
+    }
+
+    // 6. bookings (Owner-scoped + Admin; relational existence checks & terminal state locking)
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+      allow list: if (isVerified() && existing().userId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(bookingId)
+        && isVerified()
+        && isValidBooking(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status in ['Pending', 'Confirmed']
+        && exists(/databases/$(database)/documents/parkingLocations/$(incoming().locationId))
+        && exists(/databases/$(database)/documents/parkingSlots/$(incoming().slotId))
+        && get(/databases/$(database)/documents/vehicles/$(incoming().vehicleId)).data.userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(bookingId)
+        && isVerified()
+        && isValidBooking(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().userId == request.auth.uid
+            && existing().status in ['Pending', 'Confirmed']
+            && incoming().status == 'Cancelled'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'updatedAt'])
+            && (!incoming().diff(existing()).affectedKeys().hasAny(['paymentStatus']) || incoming().paymentStatus == 'Refunded')) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    // 7. parkingHistory (Completed session ledger; deduplicated per bookingId, immutable to users)
+    match /parkingHistory/{historyId} {
+      allow get: if isValidId(historyId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+      allow list: if (isVerified() && existing().userId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(historyId)
+        && isVerified()
+        && isValidParkingHistory(incoming())
+        && incoming().historyId == historyId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/bookings/$(incoming().bookingId))
+        && (
+          isAdmin() ||
+          (incoming().userId == request.auth.uid
+            && get(/databases/$(database)/documents/bookings/$(incoming().bookingId)).data.userId == request.auth.uid)
+        );
+      allow update: if isValidId(historyId)
+        && isAdmin()
+        && isValidParkingHistory(incoming())
+        && incoming().historyId == existing().historyId
+        && incoming().userId == existing().userId
+        && incoming().bookingId == existing().bookingId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(historyId) && isAdmin();
+    }
+
+    // 8. payments (Simulated payment receipts; owner-read/create + admin manage)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+      allow list: if (isVerified() && existing().userId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(paymentId)
+        && isVerified()
+        && isValidPayment(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().isSimulated == true
+        && incoming().status in ['Pending', 'Paid']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(paymentId)
+        && isVerified()
+        && isValidPayment(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().userId == request.auth.uid
+            && existing().status == 'Paid'
+            && incoming().status == 'Refunded'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(paymentId) && isAdmin();
+    }
+
+    // 9. notifications (Legacy user-scoped + 'ALL' system broadcasts)
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && ((isVerified() && (existing().userId == request.auth.uid || existing().userId == 'ALL')) || isAdmin());
+      allow list: if (isVerified() && (existing().userId == request.auth.uid || existing().userId == 'ALL')) || isAdmin();
+      allow create: if isValidId(notificationId)
+        && isVerified()
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && ((incoming().userId == request.auth.uid && incoming().isRead == false) || isAdmin());
+      allow update: if isValidId(notificationId)
+        && isVerified()
+        && isValidNotification(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(notificationId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+    }
+
+    // 10. alerts (Structured user alerts + 'ALL' admin announcements)
+    match /alerts/{alertId} {
+      allow get: if isValidId(alertId) && ((isVerified() && (existing().userId == request.auth.uid || existing().userId == 'ALL')) || isAdmin());
+      allow list: if (isVerified() && (existing().userId == request.auth.uid || existing().userId == 'ALL')) || isAdmin();
+      allow create: if isValidId(alertId)
+        && isVerified()
+        && isValidAlert(incoming())
+        && incoming().alertId == alertId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().userId == request.auth.uid
+            && incoming().isRead == false
+            && incoming().alertType != 'System Announcement') ||
+          isAdmin()
+        );
+      allow update: if isValidId(alertId)
+        && isVerified()
+        && isValidAlert(incoming())
+        && incoming().alertId == existing().alertId
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().userId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['isRead', 'updatedAt'])) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(alertId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+    }
+
+    // 11. trackingRecords (Simulated & future IoT GPS telemetry)
+    match /trackingRecords/{recordId} {
+      allow get: if isValidId(recordId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+      allow list: if (isVerified() && existing().userId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(recordId)
+        && isVerified()
+        && isValidTrackingRecord(incoming())
+        && incoming().userId == request.auth.uid
+        && get(/databases/$(database)/documents/vehicles/$(incoming().vehicleId)).data.userId == request.auth.uid
+        && incoming().recordedAt == request.time;
+      allow update: if isValidId(recordId) && isAdmin() && isValidTrackingRecord(incoming()) && incoming().recordedAt == request.time;
+      allow delete: if isValidId(recordId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+    }
+
+    // 12. adminLogs (Immutable administrative audit trail)
+    match /adminLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && isValidAdminLog(incoming())
+        && incoming().adminUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 13. slotLocks (Non-PII reservation windows for overlap checking across users)
+    match /slotLocks/{lockId} {
+      allow get: if isValidId(lockId) && isVerified();
+      allow list: if (isVerified() && existing().status == 'Active') || isAdmin();
+      allow create: if isValidId(lockId)
+        && isVerified()
+        && isValidSlotLock(incoming())
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'Active'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(lockId)
+        && isVerified()
+        && isValidSlotLock(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (existing().userId == request.auth.uid
+            && existing().status == 'Active'
+            && incoming().status == 'Released'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(lockId) && isAdmin();
+    }
+
+    // 14. slotTimeBuckets (Deterministic 15-min lock docs for concurrency-safe transactions)
+    match /slotTimeBuckets/{bucketId} {
+      allow get: if isValidId(bucketId) && isVerified();
+      allow list: if isAdmin();
+      allow create: if isValidId(bucketId)
+        && isVerified()
+        && isValidSlotTimeBucket(incoming())
+        && bucketId == incoming().slotId + '_' + incoming().bookingDate + '_' + string(incoming().bucketIndex)
+        && exists(/databases/$(database)/documents/parkingSlots/$(incoming().slotId))
+        && incoming().userId == request.auth.uid
+        && incoming().status == 'Active'
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(bucketId)
+        && isVerified()
+        && isValidSlotTimeBucket(incoming())
+        && incoming().slotId == existing().slotId
+        && incoming().bookingDate == existing().bookingDate
+        && incoming().bucketIndex == existing().bucketIndex
+        && (
+          (existing().status == 'Released'
+            && incoming().status == 'Active'
+            && incoming().userId == request.auth.uid
+            && incoming().createdAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['bookingId', 'userId', 'status', 'createdAt'])) ||
+          (existing().userId == request.auth.uid
+            && existing().status == 'Active'
+            && incoming().status == 'Released'
+            && incoming().bookingId == existing().bookingId
+            && incoming().userId == existing().userId
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
+          isAdmin()
+        );
+      allow delete: if isValidId(bucketId) && ((isVerified() && existing().userId == request.auth.uid) || isAdmin());
+    }
+
+    // 15. contactMessages
+    match /contactMessages/{messageId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(messageId)
+        && isValidContactMessage(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if isAdmin();
+    }
+
+    // 16. systemSettings
+    match /systemSettings/{settingId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(settingId)
+        && isAdmin()
+        && isValidSystemSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin();
+    }
+
+    // 17. test connection check
+    match /test/{docId} {
+      allow get: if isValidId(docId);
+    }
+  }
+}
